@@ -1,11 +1,14 @@
 # rosetta_dev-scripts
 
-Rosetta workspace tooling and scaffolding. Two packages:
+Rosetta workspace tooling and scaffolding. Three packages:
 
 - **`team-setup/`** — the CLI that bootstraps and maintains the Rosetta multi-repo workspace and
   lays down standardized **Claude Code + Cursor Agent/CLI** configuration for the whole team.
 - **`sdlc-workflow/`** — the automated SDLC engine (PRD-0011): PRD → spec → gated, auto-merged,
   sandbox-deployed delivery. See [`sdlc-workflow` below](#sdlc-workflow-engine).
+- **`actions-run-list/`** — laptop Actions-like run list for local-ci and sandbox-deploy
+  (PRD-0023). `bun run --filter actions-run-list start` then open
+  `http://127.0.0.1:8788/`.
 
 Before architectural or product decisions, read the project constitution in
 `rosetta_docs/foundations/` (founding context, principles, glossary, settled decisions).

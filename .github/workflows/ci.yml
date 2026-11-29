@@ -34,3 +34,9 @@ jobs:
 
       - name: Run sdlc-workflow tests with coverage
         run: cd sdlc-workflow && bun run test:coverage
+
+      - name: Typecheck actions-run-list
+        run: cd actions-run-list && bun run typecheck
+
+      - name: Run actions-run-list tests with coverage
+        run: cd actions-run-list && bun run test:coverage

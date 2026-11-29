@@ -1,0 +1,34 @@
+# actions-run-list
+
+Laptop Actions-like run list for local-mode CI and sandbox deploys
+([PRD-0023](https://github.com/Comita-Health/comita_docs/blob/build-env/dev/docs/product/PRD-0023-actions-run-list.md),
+[Comita-Health/rosetta_dev-scripts#137](https://github.com/Comita-Health/rosetta_dev-scripts/issues/137)).
+
+Leave this process running while you use `local-ci.sh` / `deploy.sh`.
+
+```bash
+# from the rosetta_dev-scripts repo root
+bun run --filter actions-run-list start
+# open http://127.0.0.1:8788/
+```
+
+Binds **127.0.0.1** only. POST `/runs` requires the token in
+`~/.rosetta/actions-runs/token` (`Authorization: Bearer …` or
+`X-Actions-Run-Token`). If the server is down, emitters skip with one
+line and do not fail the gate.
+
+The HTML page opens `ws://127.0.0.1:8788/ws` and replaces `<main>`
+when a POST or CloudFormation tick publishes a snapshot. The AWS
+Function URL entry (`lambda.ts`) stays HTTP-only.
+
+Durable store: `~/.rosetta/actions-runs/runs.jsonl` (not `.tmp/`).
+
+Record a run (best-effort):
+
+```bash
+bash actions-run-list/scripts/record-run.sh '{"runId":"…","kind":"local-ci",…}'
+```
+
+AWS lift is a later PR: swap `IRunRepository` to Dynamo and attach
+an API Gateway WebSocket (or keep polling) in place of laptop `/ws`.
+`ILiveUpdateRepository` is the port.
