@@ -11,7 +11,8 @@
   "workspaces": {
     "packages": [
       "team-setup",
-      "sdlc-workflow"
+      "sdlc-workflow",
+      "actions-run-list"
     ]
   }
 }
