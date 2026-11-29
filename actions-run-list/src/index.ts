@@ -4,8 +4,11 @@ import {
   type IncomingMessage,
   type ServerResponse
 } from 'node:http';
+import { WebSocket, WebSocketServer } from 'ws';
 import { createApp, loadConfig } from './composition.js';
+import type { ILiveClient } from './repositories/live-update.repository.js';
 import { dispatchHttp } from './utils/dispatch-http.js';
+import { renderRunListHtml } from './utils/render-html.js';
 
 const readBody = (req: IncomingMessage): Promise<Buffer> =>
   new Promise((resolve, reject) => {
@@ -45,6 +48,39 @@ const server = createServer(
     }
   }
 );
+
+const wss = new WebSocketServer({ noServer: true });
+server.on('upgrade', (req, socket, head) => {
+  const pathname = (req.url ?? '/').split('?')[0] ?? '/';
+  if (pathname !== '/ws') {
+    socket.destroy();
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, ws => {
+    wss.emit('connection', ws, req);
+  });
+});
+wss.on('connection', (ws: WebSocket) => {
+  const client: ILiveClient = {
+    send(html: string) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(html);
+      }
+    }
+  };
+  app.liveUpdates.addClient(client);
+  const drop = () => {
+    app.liveUpdates.removeClient(client);
+  };
+  ws.on('close', drop);
+  ws.on('error', drop);
+  app.service
+    .list()
+    .then(views => {
+      client.send(renderRunListHtml(views));
+    })
+    .catch(() => undefined);
+});
 
 server.listen(config.port, config.bindHost, () => {
   console.log(

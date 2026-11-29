@@ -17,6 +17,10 @@ Binds **127.0.0.1** only. POST `/runs` requires the token in
 `X-Actions-Run-Token`). If the server is down, emitters skip with one
 line and do not fail the gate.
 
+The HTML page opens `ws://127.0.0.1:8788/ws` and replaces `<main>`
+when a POST or CloudFormation tick publishes a snapshot. The AWS
+Function URL entry (`lambda.ts`) stays HTTP-only.
+
 Durable store: `~/.rosetta/actions-runs/runs.jsonl` (not `.tmp/`).
 
 Record a run (best-effort):
@@ -25,5 +29,6 @@ Record a run (best-effort):
 bash actions-run-list/scripts/record-run.sh '{"runId":"…","kind":"local-ci",…}'
 ```
 
-AWS lift is a later PR: swap `IRunRepository` to Dynamo and `index.ts`
-for `lambda.ts`. Laptop PRs have no architecture change.
+AWS lift is a later PR: swap `IRunRepository` to Dynamo and attach
+an API Gateway WebSocket (or keep polling) in place of laptop `/ws`.
+`ILiveUpdateRepository` is the port.

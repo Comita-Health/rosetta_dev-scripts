@@ -3,6 +3,7 @@ import { Container } from 'inversify';
 import { RunListService } from '../services/run-list.service.js';
 import type { IRunRepository } from '../repositories/file-run.repository.js';
 import type { ICloudFormationRepository } from '../repositories/cloudformation.repository.js';
+import type { ILiveUpdateRepository } from '../repositories/live-update.repository.js';
 import { ACTIONS_RUN_LIST_TOKENS } from '../tokens.js';
 import type { IClock, IRun } from '../types.js';
 import { job, run, testConfig } from './fixtures.js';
@@ -11,6 +12,7 @@ describe('RunListService', () => {
   let store: Map<string, IRun>;
   let repo: jest.Mocked<IRunRepository>;
   let cfn: jest.Mocked<ICloudFormationRepository>;
+  let live: jest.Mocked<ILiveUpdateRepository>;
   let now: Date;
   let service: RunListService;
 
@@ -29,12 +31,20 @@ describe('RunListService', () => {
       describeStackEvents: jest.fn().mockResolvedValue([]),
       listInProgressStacks: jest.fn().mockResolvedValue([])
     };
+    live = {
+      addClient: jest.fn(),
+      removeClient: jest.fn(),
+      publish: jest.fn()
+    };
     const clock: IClock = { now: () => now };
     const container = new Container();
     container.bind(ACTIONS_RUN_LIST_TOKENS.RunRepository).toConstantValue(repo);
     container
       .bind(ACTIONS_RUN_LIST_TOKENS.CloudFormationRepository)
       .toConstantValue(cfn);
+    container
+      .bind(ACTIONS_RUN_LIST_TOKENS.LiveUpdateRepository)
+      .toConstantValue(live);
     container.bind(ACTIONS_RUN_LIST_TOKENS.Clock).toConstantValue(clock);
     container
       .bind(ACTIONS_RUN_LIST_TOKENS.Config)
@@ -190,7 +200,12 @@ describe('RunListService', () => {
     await service.upsert({
       runId: 'r1',
       jobs: [
-        job({ id: 'install', name: 'yarn install', status: 'completed', conclusion: 'success' }),
+        job({
+          id: 'install',
+          name: 'yarn install',
+          status: 'completed',
+          conclusion: 'success'
+        }),
         job({ id: 'lint', name: 'backend lint', status: 'queued' })
       ]
     });
@@ -284,5 +299,67 @@ describe('RunListService', () => {
     expect(listed[0]?.kind).toBe('sandbox-deploy');
     expect(listed[0]?.env).toBe('dev');
     expect(listed[0]?.runId).toBe('cfn-watch-dev');
+  });
+
+  it('publishes HTML to live clients after upsert', async () => {
+    await service.upsert({
+      runId: 'live-1',
+      kind: 'local-ci',
+      status: 'in_progress',
+      conclusion: null,
+      sha: 'abc1234',
+      startedAt: '2026-11-29T12:00:00.000Z',
+      jobs: [job({ id: 'health', name: 'health', status: 'in_progress' })]
+    });
+    expect(live.publish).toHaveBeenCalledTimes(1);
+    const html = live.publish.mock.calls[0]?.[0] as string;
+    expect(html).toContain('abc1234');
+    expect(html).toContain("new WebSocket(proto+'://'+location.host+'/ws')");
+    expect(html).not.toContain('http-equiv="refresh"');
+  });
+
+  it('does not fail upsert when live publish throws', async () => {
+    live.publish.mockImplementation(() => {
+      throw new Error('socket closed');
+    });
+    const view = await service.upsert({
+      runId: 'live-2',
+      status: 'completed',
+      conclusion: 'success',
+      startedAt: '2026-11-29T12:00:00.000Z'
+    });
+    expect(view.runId).toBe('live-2');
+  });
+
+  it('publishes HTML after a CloudFormation refresh tick', async () => {
+    store.set(
+      'dep-1',
+      run({
+        runId: 'dep-1',
+        kind: 'sandbox-deploy',
+        status: 'in_progress',
+        conclusion: null,
+        jobs: [
+          job({
+            id: 'cdk',
+            name: 'cdk deploy',
+            status: 'in_progress',
+            stackNames: ['Frontend-comita-dev']
+          })
+        ]
+      })
+    );
+    cfn.describeStackEvents.mockResolvedValue([
+      {
+        at: '2026-11-29T12:05:00.000Z',
+        stackName: 'Frontend-comita-dev',
+        logicalId: 'Spa',
+        status: 'UPDATE_IN_PROGRESS'
+      }
+    ]);
+    await service.refreshDeployProgress();
+    expect(live.publish).toHaveBeenCalled();
+    const html = live.publish.mock.calls.at(-1)?.[0] as string;
+    expect(html).toContain('cdk deploy');
   });
 });

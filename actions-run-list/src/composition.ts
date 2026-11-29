@@ -13,6 +13,10 @@ import {
   type IRunRepository
 } from './repositories/file-run.repository.js';
 import {
+  LiveUpdateRepository,
+  type ILiveUpdateRepository
+} from './repositories/live-update.repository.js';
+import {
   NodeProcessRepository,
   type IProcessRepository
 } from './repositories/node-process.repository.js';
@@ -68,6 +72,7 @@ export const loadConfig = (
 export type RunListApp = {
   handler: IRunHandler;
   service: IRunListService;
+  liveUpdates: ILiveUpdateRepository;
   config: IRunListConfig;
 };
 
@@ -92,6 +97,10 @@ export const createApp = (
     .bind<IRunRepository>(ACTIONS_RUN_LIST_TOKENS.RunRepository)
     .to(FileRunRepository);
   container
+    .bind<ILiveUpdateRepository>(ACTIONS_RUN_LIST_TOKENS.LiveUpdateRepository)
+    .to(LiveUpdateRepository)
+    .inSingletonScope();
+  container
     .bind<IRunListService>(ACTIONS_RUN_LIST_TOKENS.RunListService)
     .to(RunListService);
   container
@@ -101,6 +110,9 @@ export const createApp = (
     handler: container.get<IRunHandler>(ACTIONS_RUN_LIST_TOKENS.RunHandler),
     service: container.get<IRunListService>(
       ACTIONS_RUN_LIST_TOKENS.RunListService
+    ),
+    liveUpdates: container.get<ILiveUpdateRepository>(
+      ACTIONS_RUN_LIST_TOKENS.LiveUpdateRepository
     ),
     config
   };

@@ -113,7 +113,9 @@ describe('renderRunListHtml', () => {
     expect(html).toContain('admissions build');
     expect(html).toContain('queued');
     expect(html).toContain('~1m 00s left');
-    expect(html).toContain('http-equiv="refresh"');
+    expect(html).not.toContain('http-equiv="refresh"');
+    expect(html).toContain("new WebSocket(proto+'://'+location.host+'/ws')");
+    expect(html).toContain('live /ws');
   });
 
   it('nests CloudFormation events under the running deploy job', () => {

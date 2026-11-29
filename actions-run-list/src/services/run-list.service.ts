@@ -1,6 +1,7 @@
 import { inject, injectable } from 'inversify';
 import type { IRunRepository } from '../repositories/file-run.repository.js';
 import type { ICloudFormationRepository } from '../repositories/cloudformation.repository.js';
+import type { ILiveUpdateRepository } from '../repositories/live-update.repository.js';
 import { ACTIONS_RUN_LIST_TOKENS } from '../tokens.js';
 import type {
   IClock,
@@ -14,6 +15,7 @@ import type {
 } from '../types.js';
 import { elapsedSeconds, estimateJob, estimateRun } from '../utils/eta.js';
 import { eventKey } from '../utils/parse-stack-events.js';
+import { renderRunListHtml } from '../utils/render-html.js';
 
 export interface IRunListService {
   upsert(input: IRunUpsert): Promise<IRunView>;
@@ -36,7 +38,9 @@ export class RunListService implements IRunListService {
     @inject(ACTIONS_RUN_LIST_TOKENS.Clock)
     private readonly _clock: IClock,
     @inject(ACTIONS_RUN_LIST_TOKENS.Config)
-    private readonly _config: IRunListConfig
+    private readonly _config: IRunListConfig,
+    @inject(ACTIONS_RUN_LIST_TOKENS.LiveUpdateRepository)
+    private readonly _live: ILiveUpdateRepository
   ) {}
 
   async upsert(input: IRunUpsert): Promise<IRunView> {
@@ -47,7 +51,9 @@ export class RunListService implements IRunListService {
     const withDuration = this._withDurations(skipped, this._clock.now());
     await this._runs.upsert(withDuration);
     const all = await this._runs.list();
-    return this._toView(withDuration, all, this._clock.now());
+    const view = this._toView(withDuration, all, this._clock.now());
+    await this._broadcast();
+    return view;
   }
 
   async list(): Promise<IRunView[]> {
@@ -98,6 +104,19 @@ export class RunListService implements IRunListService {
       await this._runs.upsert(next);
     }
     await this._discoverExternalDeploys(all, now);
+    await this._broadcast();
+  }
+
+  /**
+   * Push a full HTML snapshot to laptop WebSocket clients. A send
+   * failure must not fail the POST that recorded the run.
+   */
+  private async _broadcast(): Promise<void> {
+    try {
+      this._live.publish(renderRunListHtml(await this.list()));
+    } catch {
+      return;
+    }
   }
 
   private async _discoverExternalDeploys(

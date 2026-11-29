@@ -187,20 +187,34 @@ main{padding:1.1rem 1.4rem 2.5rem}
 `;
 
 const JS = `
-document.querySelectorAll('.run-head').forEach(btn=>{
-  btn.addEventListener('click',e=>{
-    if(e.target.closest('a')) return;
-    const run=btn.closest('.run');
-    if(run.hasAttribute('open')){run.removeAttribute('open');btn.setAttribute('aria-expanded','false')}
-    else{run.setAttribute('open','');btn.setAttribute('aria-expanded','true')}
+const bind=()=>{
+  document.querySelectorAll('.run-head').forEach(btn=>{
+    btn.addEventListener('click',e=>{
+      if(e.target.closest('a')) return;
+      const run=btn.closest('.run');
+      if(run.hasAttribute('open')){run.removeAttribute('open');btn.setAttribute('aria-expanded','false')}
+      else{run.setAttribute('open','');btn.setAttribute('aria-expanded','true')}
+    });
   });
-});
+};
+const apply=html=>{
+  const doc=new DOMParser().parseFromString(html,'text/html');
+  const next=doc.querySelector('main');
+  const cur=document.querySelector('main');
+  if(next&&cur) cur.replaceWith(next);
+  bind();
+};
+const connect=()=>{
+  const proto=location.protocol==='https:'?'wss':'ws';
+  const socket=new WebSocket(proto+'://'+location.host+'/ws');
+  socket.onmessage=e=>apply(e.data);
+  socket.onclose=()=>setTimeout(connect,2000);
+};
+bind();
+connect();
 `;
 
 export const renderRunListHtml = (runs: IRunView[]): string => {
-  const anyRunning = runs.some(r => r.status === 'in_progress');
-  const refresh =
-    anyRunning === true ? '<meta http-equiv="refresh" content="5" />' : '';
   const body =
     runs.length === 0
       ? '<p class="empty">No runs yet. POST /runs from local-ci.sh or deploy.sh.</p>'
@@ -210,14 +224,13 @@ export const renderRunListHtml = (runs: IRunView[]): string => {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-${refresh}
 <title>Actions-run list</title>
 <style>${CSS}</style>
 </head>
 <body>
 <header>
   <h1>Actions-run list</h1>
-  <div class="sub">127.0.0.1 · laptop v1 · CI and deploy are two runs</div>
+  <div class="sub">127.0.0.1 · live /ws · CI and deploy are two runs</div>
 </header>
 <main>${body}</main>
 <script>${JS}</script>
