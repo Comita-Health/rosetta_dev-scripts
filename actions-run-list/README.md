@@ -18,8 +18,11 @@ Binds **127.0.0.1** only. POST `/runs` requires the token in
 line and do not fail the gate.
 
 The HTML page opens `ws://127.0.0.1:8788/ws` and replaces `<main>`
-when a POST or CloudFormation tick publishes a snapshot. The AWS
-Function URL entry (`lambda.ts`) stays HTTP-only.
+when a POST or CloudFormation tick publishes a snapshot. Each run and
+job shows when it started: `startedAt` stays UTC ISO-8601 in the store
+and in `<time datetime>`, and the page formats that instant in the
+operator’s local 12-hour time with AM/PM. The AWS Function URL entry
+(`lambda.ts`) stays HTTP-only.
 
 Durable store: `~/.rosetta/actions-runs/runs.jsonl` (not `.tmp/`).
 

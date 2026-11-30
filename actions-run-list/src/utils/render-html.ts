@@ -1,6 +1,7 @@
 import type { IRunJobView, IRunView, IStackProgressEvent } from '../types.js';
 import { escapeHtml } from './escape-html.js';
 import { formatDuration, formatEta } from './format-duration.js';
+import { formatLocalStart } from './format-local-start.js';
 
 const shaShort = (sha: string): string =>
   sha.length <= 7 ? sha : sha.slice(0, 7);
@@ -69,6 +70,17 @@ const jobEta = (job: IRunJobView, elapsedHint: number): string => {
   );
 };
 
+const renderStartTime = (isoUtc: string | undefined): string => {
+  if (isoUtc === undefined || isoUtc.length === 0) {
+    return '';
+  }
+  const label = formatLocalStart(isoUtc);
+  if (label.length === 0) {
+    return '';
+  }
+  return `<time class="local-start" datetime="${escapeHtml(isoUtc)}">${escapeHtml(label)}</time>`;
+};
+
 const notesForJob = (
   job: IRunJobView,
   notes: IStackProgressEvent[]
@@ -102,10 +114,16 @@ const renderJob = (run: IRunView, job: IRunJobView): string => {
       : cfn.length > 0
         ? `<div class="cfn">${cfn}</div>`
         : '';
+  const start = renderStartTime(job.startedAt);
+  const etaLabel = jobEta(job, elapsed);
+  const timeBits = [
+    start,
+    etaLabel.length === 0 ? '' : escapeHtml(etaLabel)
+  ].filter(bit => bit.length > 0);
   return `<div class="job" data-job-status="${escapeHtml(job.status)}">
       <span class="icon ${kind}" aria-label="${escapeHtml(kind)}"></span>
       <span>${escapeHtml(job.name)}</span>
-      <span class="job-time">${escapeHtml(jobEta(job, elapsed))}</span>
+      <span class="job-time">${timeBits.join(' · ')}</span>
     </div>${openCfn}`;
 };
 
@@ -128,6 +146,9 @@ const renderRun = (run: IRunView): string => {
       ? ''
       : `<span class="pill">${escapeHtml(run.conclusion)}</span>`;
   const jobs = run.jobs.map(j => renderJob(run, j)).join('');
+  const eta = renderEta(run);
+  const etaHtml =
+    eta.length === 0 ? '' : `<span class="elapsed">${escapeHtml(eta)}</span>`;
   return `<article class="run${run.status === 'in_progress' ? ' is-running' : ''}${run.conclusion === 'failure' ? ' is-fail' : ''}"${open} data-kind="${escapeHtml(run.kind)}" data-status="${escapeHtml(run.status)}">
     <button class="run-head" type="button" aria-expanded="${run.status === 'in_progress' ? 'true' : 'false'}">
       <span class="icon ${kind}"></span>
@@ -145,7 +166,7 @@ const renderRun = (run: IRunView): string => {
           <span>current: ${escapeHtml(run.currentStep ?? '')}</span>
         </div>
       </span>
-      <span class="times">${escapeHtml(renderEta(run))}</span>
+      <span class="times">${renderStartTime(run.startedAt)}${etaHtml}</span>
     </button>
     <div class="jobs">${jobs}</div>
   </article>`;
@@ -168,7 +189,8 @@ main{padding:1.1rem 1.4rem 2.5rem}
 .run-title{font-weight:600}
 .meta{color:var(--muted);font-size:12px;display:flex;flex-wrap:wrap;gap:.35rem .7rem;margin-top:.2rem}
 .pill{font-size:11px;border-radius:999px;padding:.05rem .45rem;border:1px solid var(--border);color:var(--muted);margin-left:.35rem}
-.times{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.times{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;align-items:flex-end;gap:.15rem;text-align:right}
+time.local-start{color:var(--muted)}
 .jobs{display:none;border-top:1px solid var(--border);background:var(--bg-inset);padding:.55rem .75rem .85rem 2.15rem}
 .run[open] .jobs{display:block}
 .job{display:grid;grid-template-columns:22px 1fr auto;gap:.4rem;align-items:start;padding:.28rem .2rem;font-size:13px}
@@ -187,7 +209,17 @@ main{padding:1.1rem 1.4rem 2.5rem}
 `;
 
 const JS = `
+const stamp=root=>{
+  const fmt=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',hour12:true});
+  root.querySelectorAll('time.local-start').forEach(el=>{
+    const raw=el.getAttribute('datetime');
+    if(raw===null||raw.length===0) return;
+    const t=Date.parse(raw);
+    if(Number.isFinite(t)===true) el.textContent=fmt.format(new Date(t));
+  });
+};
 const bind=()=>{
+  stamp(document);
   document.querySelectorAll('.run-head').forEach(btn=>{
     btn.addEventListener('click',e=>{
       if(e.target.closest('a')) return;
