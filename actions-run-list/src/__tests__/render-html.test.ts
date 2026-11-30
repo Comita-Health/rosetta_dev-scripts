@@ -41,6 +41,47 @@ describe('renderRunListHtml', () => {
     expect(html).toContain('admit.dev.comita.app');
   });
 
+  it('exposes UTC startedAt and local AM/PM on runs and jobs', () => {
+    const html = renderRunListHtml([
+      {
+        ...run({
+          runId: 'live',
+          startedAt: '2026-11-29T12:00:00.000Z',
+          status: 'in_progress',
+          conclusion: null,
+          jobs: [
+            job({
+              id: 'test',
+              name: 'backend unit',
+              status: 'in_progress',
+              startedAt: '2026-11-29T12:04:00.000Z'
+            }),
+            job({ id: 'build', name: 'admissions build', status: 'queued' })
+          ]
+        }),
+        eta: null,
+        stale: false,
+        jobs: [
+          {
+            ...job({
+              id: 'test',
+              name: 'backend unit',
+              status: 'in_progress',
+              startedAt: '2026-11-29T12:04:00.000Z'
+            }),
+            eta: null
+          },
+          { ...job({ id: 'build', name: 'admissions build' }), eta: null }
+        ]
+      }
+    ]);
+    expect(html).toContain('datetime="2026-11-29T12:00:00.000Z"');
+    expect(html).toContain('datetime="2026-11-29T12:04:00.000Z"');
+    expect(html).toContain('class="local-start"');
+    expect(html).toContain('hour12:true');
+    expect(html.match(/class="local-start"/g)?.length).toBe(2);
+  });
+
   it('shows an empty state', () => {
     const html = renderRunListHtml([]);
     expect(html).toContain('No runs yet');
