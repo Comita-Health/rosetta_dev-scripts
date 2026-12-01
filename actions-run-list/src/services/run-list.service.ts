@@ -27,6 +27,13 @@ export interface IRunListService {
  * Run-list orchestration: merge attempts, skip remaining jobs on fail-fast,
  * attach CFN events to the active deploy job, and compute ETA from history.
  * Estimates live here — the file repository does not compute them.
+ *
+ * @remarks
+ * A finished run or job stays finished. Parallel steps POST heartbeats
+ * out of order, and a late `in_progress` must not cover the terminal
+ * status that already landed. CloudFormation polling rewrites a row
+ * only when a new event or step appears, so a missed final POST can
+ * go stale instead of looking live forever.
  */
 @injectable()
 export class RunListService implements IRunListService {
@@ -99,13 +106,27 @@ export class RunListService implements IRunListService {
         const merged = this._mergeNotes(base.progressNotes, incoming);
         const latest =
           merged.length === 0 ? undefined : merged[merged.length - 1];
+        const nextStep =
+          latest === undefined
+            ? base.currentStep
+            : `${latest.stackName} / ${latest.logicalId} ${latest.status}`;
+        const notesChanged =
+          merged.length !== base.progressNotes.length ||
+          merged.some(
+            (note, index) =>
+              eventKey(note) !==
+              eventKey(base.progressNotes[index] as IStackProgressEvent)
+          );
+        if (notesChanged === false && nextStep === base.currentStep) {
+          return base;
+        }
         const next: IRun = {
           ...base,
           progressNotes: merged,
           updatedAt: now.toISOString()
         };
         if (latest !== undefined) {
-          next.currentStep = `${latest.stackName} / ${latest.logicalId} ${latest.status}`;
+          next.currentStep = nextStep;
         }
         return next;
       });
@@ -244,7 +265,7 @@ export class RunListService implements IRunListService {
       base.progressNotes,
       input.progressNotes ?? []
     );
-    return {
+    const merged: IRun = {
       ...base,
       ...input,
       runId: input.runId,
@@ -255,6 +276,43 @@ export class RunListService implements IRunListService {
       groups: input.groups ?? base.groups,
       env: input.env === undefined ? base.env : input.env
     };
+    if (
+      existing !== undefined &&
+      this._runRank(existing.status) > this._runRank(merged.status)
+    ) {
+      return {
+        ...merged,
+        status: existing.status,
+        conclusion: existing.conclusion,
+        finishedAt: existing.finishedAt,
+        currentStep: existing.currentStep,
+        failedStep: existing.failedStep,
+        durationSeconds: existing.durationSeconds
+      };
+    }
+    return merged;
+  }
+
+  /** Queued, then running, then a terminal status. Equal ranks may merge. */
+  private _runRank(status: IRun['status']): number {
+    if (status === 'queued') {
+      return 0;
+    }
+    if (status === 'in_progress') {
+      return 1;
+    }
+    return 2;
+  }
+
+  /** Same order as {@link _runRank}. `skipped` is terminal. */
+  private _jobRank(status: IRunJob['status']): number {
+    if (status === 'queued') {
+      return 0;
+    }
+    if (status === 'in_progress') {
+      return 1;
+    }
+    return 2;
   }
 
   private _mergeJobs(
@@ -274,7 +332,7 @@ export class RunListService implements IRunListService {
         order.push(job.id);
       }
       const prev = byId.get(job.id);
-      byId.set(job.id, prev === undefined ? job : { ...prev, ...job });
+      byId.set(job.id, prev === undefined ? job : this._mergeJob(prev, job));
     }
     for (const job of existing) {
       if (order.includes(job.id) === false) {
@@ -282,6 +340,21 @@ export class RunListService implements IRunListService {
       }
     }
     return order.map(id => byId.get(id) as IRunJob);
+  }
+
+  /**
+   * Keep a terminal job when a late heartbeat still says queued or
+   * running. Stack names from the heartbeat still fill in.
+   */
+  private _mergeJob(prev: IRunJob, incoming: IRunJob): IRunJob {
+    if (this._jobRank(prev.status) > this._jobRank(incoming.status)) {
+      return {
+        ...prev,
+        name: incoming.name,
+        stackNames: incoming.stackNames ?? prev.stackNames
+      };
+    }
+    return { ...prev, ...incoming };
   }
 
   private _mergeNotes(

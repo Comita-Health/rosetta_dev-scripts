@@ -231,6 +231,76 @@ describe('RunListService', () => {
     expect(view.jobs[1]?.id).toBe('lint');
   });
 
+  it('keeps a completed run when a late heartbeat says it is running', async () => {
+    await service.upsert({
+      runId: 'r1',
+      status: 'completed',
+      conclusion: 'success',
+      currentStep: 'health',
+      finishedAt: '2026-11-29T12:10:00.000Z',
+      jobs: [
+        job({
+          id: 'promote-admin',
+          status: 'completed',
+          conclusion: 'success',
+          finishedAt: '2026-11-29T12:09:00.000Z'
+        })
+      ]
+    });
+    const view = await service.upsert({
+      runId: 'r1',
+      status: 'in_progress',
+      conclusion: null,
+      currentStep: 'promote-admin',
+      jobs: [
+        job({
+          id: 'promote-admin',
+          status: 'in_progress',
+          conclusion: null
+        })
+      ]
+    });
+    expect(view.status).toBe('completed');
+    expect(view.conclusion).toBe('success');
+    expect(view.currentStep).toBe('health');
+    expect(view.finishedAt).toBe('2026-11-29T12:10:00.000Z');
+    expect(view.jobs[0]?.status).toBe('completed');
+    expect(view.jobs[0]?.conclusion).toBe('success');
+  });
+
+  it('does not refresh updatedAt when CloudFormation events are unchanged', async () => {
+    await service.upsert({
+      runId: 'dep',
+      kind: 'sandbox-deploy',
+      env: 'dev',
+      status: 'in_progress',
+      conclusion: null,
+      currentStep: 'promote-admin',
+      jobs: [
+        job({
+          id: 'promote-admin',
+          status: 'in_progress',
+          stackNames: ['PromoteAdmin-comita-dev']
+        })
+      ]
+    });
+    const event = {
+      at: '2026-11-29T12:05:00.000Z',
+      stackName: 'PromoteAdmin-comita-dev',
+      logicalId: 'Admin',
+      status: 'UPDATE_COMPLETE'
+    };
+    cfn.describeStackEvents.mockResolvedValue([event]);
+    await service.refreshDeployProgress();
+    const first = (await service.list())[0]?.updatedAt;
+    now = new Date('2026-11-29T12:40:00.000Z');
+    await service.refreshDeployProgress();
+    const second = (await service.list())[0];
+    expect(second?.updatedAt).toBe(first);
+    expect(second?.currentStep).toContain('Admin');
+    expect(second?.stale).toBe(true);
+  });
+
   it('skips CFN describe when a deploy has no in-progress stacks', async () => {
     await service.upsert({
       runId: 'dep',

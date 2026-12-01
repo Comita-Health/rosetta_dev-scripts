@@ -14,8 +14,9 @@ bun run --filter actions-run-list start
 
 Binds **127.0.0.1** only. POST `/runs` requires the token in
 `~/.rosetta/actions-runs/token` (`Authorization: Bearer …` or
-`X-Actions-Run-Token`). If the server is down, emitters skip with one
-line and do not fail the gate.
+`X-Actions-Run-Token`). If the server is down or rejects the POST, emitters retry briefly, then
+skip with one line and do not fail the gate. A finished run stays
+finished when a late heartbeat still says it is running.
 
 The HTML page opens `ws://127.0.0.1:8788/ws` and replaces `<main>`
 when a POST or CloudFormation tick publishes a snapshot. Each run and
