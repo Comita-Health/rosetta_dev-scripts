@@ -44,14 +44,15 @@ export class RunListService implements IRunListService {
   ) {}
 
   async upsert(input: IRunUpsert): Promise<IRunView> {
-    const existing = await this._runs.get(input.runId);
-    const nowIso = this._clock.now().toISOString();
-    const merged = this._merge(existing, input, nowIso);
-    const skipped = this._skipRemainingOnFailure(merged);
-    const withDuration = this._withDurations(skipped, this._clock.now());
-    await this._runs.upsert(withDuration);
+    const now = this._clock.now();
+    const nowIso = now.toISOString();
+    const saved = await this._runs.update(input.runId, existing => {
+      const merged = this._merge(existing, input, nowIso);
+      const skipped = this._skipRemainingOnFailure(merged);
+      return this._withDurations(skipped, now);
+    });
     const all = await this._runs.list();
-    const view = this._toView(withDuration, all, this._clock.now());
+    const view = this._toView(saved, all, now);
     await this._broadcast();
     return view;
   }
@@ -90,18 +91,24 @@ export class RunListService implements IRunListService {
         const events = await this._cfn.describeStackEvents(name);
         incoming.push(...events);
       }
-      const merged = this._mergeNotes(run.progressNotes, incoming);
-      const latest =
-        merged.length === 0 ? undefined : merged[merged.length - 1];
-      const next: IRun = {
-        ...run,
-        progressNotes: merged,
-        updatedAt: now.toISOString()
-      };
-      if (latest !== undefined) {
-        next.currentStep = `${latest.stackName} / ${latest.logicalId} ${latest.status}`;
-      }
-      await this._runs.upsert(next);
+      await this._runs.update(run.runId, current => {
+        const base = current ?? run;
+        if (base.status !== 'in_progress' || base.kind === 'local-ci') {
+          return base;
+        }
+        const merged = this._mergeNotes(base.progressNotes, incoming);
+        const latest =
+          merged.length === 0 ? undefined : merged[merged.length - 1];
+        const next: IRun = {
+          ...base,
+          progressNotes: merged,
+          updatedAt: now.toISOString()
+        };
+        if (latest !== undefined) {
+          next.currentStep = `${latest.stackName} / ${latest.logicalId} ${latest.status}`;
+        }
+        return next;
+      });
     }
     await this._discoverExternalDeploys(all, now);
     await this._broadcast();

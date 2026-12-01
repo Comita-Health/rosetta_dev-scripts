@@ -25,6 +25,9 @@ operator’s local 12-hour time with AM/PM. The AWS Function URL entry
 (`lambda.ts`) stays HTTP-only.
 
 Durable store: `~/.rosetta/actions-runs/runs.jsonl` (not `.tmp/`).
+Rewrites are serialized in-process and each one uses a unique temp file,
+so parallel deploy POSTs cannot splice two snapshots into one line. A
+line that is not valid JSON is skipped; it does not blank the page.
 
 Record a run (best-effort):
 

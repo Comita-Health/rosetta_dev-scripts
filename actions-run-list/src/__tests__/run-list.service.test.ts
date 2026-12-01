@@ -25,6 +25,11 @@ describe('RunListService', () => {
       upsert: jest.fn(async r => {
         store.set(r.runId, r);
         return r;
+      }),
+      update: jest.fn(async (runId, mutate) => {
+        const next = await mutate(store.get(runId));
+        store.set(next.runId, next);
+        return next;
       })
     };
     cfn = {
