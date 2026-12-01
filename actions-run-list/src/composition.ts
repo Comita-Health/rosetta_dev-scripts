@@ -95,7 +95,8 @@ export const createApp = (
     .to(CloudFormationRepository);
   container
     .bind<IRunRepository>(ACTIONS_RUN_LIST_TOKENS.RunRepository)
-    .to(FileRunRepository);
+    .to(FileRunRepository)
+    .inSingletonScope();
   container
     .bind<ILiveUpdateRepository>(ACTIONS_RUN_LIST_TOKENS.LiveUpdateRepository)
     .to(LiveUpdateRepository)

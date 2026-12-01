@@ -27,6 +27,16 @@ export interface IRunListService {
  * Run-list orchestration: merge attempts, skip remaining jobs on fail-fast,
  * attach CFN events to the active deploy job, and compute ETA from history.
  * Estimates live here — the file repository does not compute them.
+ *
+ * @remarks
+ * A finished run or job stays finished. Parallel steps POST heartbeats
+ * out of order, and a late `in_progress` must not cover the terminal
+ * status that already landed. CloudFormation polling rewrites a row
+ * only when a new event or step appears.
+ *
+ * A local CI run is closed when every job is already terminal, or when
+ * it has been quiet between steps for `staleAfterMs`. A step that is
+ * still `in_progress` is left alone so a long suite can keep running.
  */
 @injectable()
 export class RunListService implements IRunListService {
@@ -44,21 +54,32 @@ export class RunListService implements IRunListService {
   ) {}
 
   async upsert(input: IRunUpsert): Promise<IRunView> {
-    const existing = await this._runs.get(input.runId);
-    const nowIso = this._clock.now().toISOString();
-    const merged = this._merge(existing, input, nowIso);
-    const skipped = this._skipRemainingOnFailure(merged);
-    const withDuration = this._withDurations(skipped, this._clock.now());
-    await this._runs.upsert(withDuration);
+    const now = this._clock.now();
+    const nowIso = now.toISOString();
+    const saved = await this._runs.update(input.runId, existing => {
+      const merged = this._merge(existing, input, nowIso);
+      const skipped = this._skipRemainingOnFailure(merged);
+      return this._withDurations(skipped, now);
+    });
     const all = await this._runs.list();
-    const view = this._toView(withDuration, all, this._clock.now());
+    const view = this._toView(saved, all, now);
     await this._broadcast();
     return view;
   }
 
   async list(): Promise<IRunView[]> {
-    const all = await this._runs.list();
+    const loaded = await this._runs.list();
     const now = this._clock.now();
+    const all: IRun[] = [];
+    for (const run of loaded) {
+      const settled = this._settleAbandoned(run, now);
+      if (settled !== run) {
+        await this._runs.upsert(settled);
+        all.push(settled);
+      } else {
+        all.push(run);
+      }
+    }
     const views = all.map(r => this._toView(r, all, now));
     views.sort((a, b) => {
       const aRun = a.status === 'in_progress' ? 0 : 1;
@@ -69,6 +90,76 @@ export class RunListService implements IRunListService {
       return Date.parse(b.startedAt) - Date.parse(a.startedAt);
     });
     return views;
+  }
+
+  /**
+   * Close a laptop run whose emitter stopped.
+   * Every job already terminal means the final POST never arrived.
+   * No job running, and silence past `staleAfterMs`, means the process
+   * died between steps. A job still `in_progress` is a live step.
+   */
+  private _settleAbandoned(run: IRun, now: Date): IRun {
+    if (run.status !== 'in_progress' || run.source === 'cloudformation') {
+      return run;
+    }
+    const running = run.jobs.some(job => job.status === 'in_progress');
+    const open = run.jobs.some(
+      job => job.status === 'queued' || job.status === 'in_progress'
+    );
+    const failed = run.jobs.some(job => job.conclusion === 'failure');
+    const updated = Date.parse(run.updatedAt);
+    const stale =
+      Number.isNaN(updated) === false &&
+      now.getTime() - updated > this._config.staleAfterMs;
+    if (run.jobs.length > 0 && open === false) {
+      return this._closeAbandoned(run, failed === true ? 'failure' : 'success');
+    }
+    if (running === false && stale === true) {
+      return this._closeAbandoned(
+        run,
+        failed === true ? 'failure' : 'cancelled'
+      );
+    }
+    return run;
+  }
+
+  private _closeAbandoned(
+    run: IRun,
+    conclusion: 'success' | 'failure' | 'cancelled'
+  ): IRun {
+    const end = run.updatedAt;
+    const jobs = run.jobs.map(job => {
+      if (job.status === 'queued') {
+        return {
+          ...job,
+          status: 'skipped' as const,
+          conclusion: 'skipped' as const
+        };
+      }
+      if (job.status === 'in_progress') {
+        return {
+          ...job,
+          status: 'completed' as const,
+          conclusion:
+            conclusion === 'failure'
+              ? ('failure' as const)
+              : ('cancelled' as const),
+          finishedAt: job.finishedAt ?? end
+        };
+      }
+      return job;
+    });
+    const endedAt = new Date(end);
+    return {
+      ...run,
+      status: 'completed',
+      conclusion,
+      finishedAt: end,
+      jobs,
+      durationSeconds: Number.isNaN(endedAt.getTime())
+        ? run.durationSeconds
+        : elapsedSeconds(run.startedAt, endedAt)
+    };
   }
 
   async refreshDeployProgress(): Promise<void> {
@@ -90,18 +181,38 @@ export class RunListService implements IRunListService {
         const events = await this._cfn.describeStackEvents(name);
         incoming.push(...events);
       }
-      const merged = this._mergeNotes(run.progressNotes, incoming);
-      const latest =
-        merged.length === 0 ? undefined : merged[merged.length - 1];
-      const next: IRun = {
-        ...run,
-        progressNotes: merged,
-        updatedAt: now.toISOString()
-      };
-      if (latest !== undefined) {
-        next.currentStep = `${latest.stackName} / ${latest.logicalId} ${latest.status}`;
-      }
-      await this._runs.upsert(next);
+      await this._runs.update(run.runId, current => {
+        const base = current ?? run;
+        if (base.status !== 'in_progress' || base.kind === 'local-ci') {
+          return base;
+        }
+        const merged = this._mergeNotes(base.progressNotes, incoming);
+        const latest =
+          merged.length === 0 ? undefined : merged[merged.length - 1];
+        const nextStep =
+          latest === undefined
+            ? base.currentStep
+            : `${latest.stackName} / ${latest.logicalId} ${latest.status}`;
+        const notesChanged =
+          merged.length !== base.progressNotes.length ||
+          merged.some(
+            (note, index) =>
+              eventKey(note) !==
+              eventKey(base.progressNotes[index] as IStackProgressEvent)
+          );
+        if (notesChanged === false && nextStep === base.currentStep) {
+          return base;
+        }
+        const next: IRun = {
+          ...base,
+          progressNotes: merged,
+          updatedAt: now.toISOString()
+        };
+        if (latest !== undefined) {
+          next.currentStep = nextStep;
+        }
+        return next;
+      });
     }
     await this._discoverExternalDeploys(all, now);
     await this._broadcast();
@@ -237,7 +348,7 @@ export class RunListService implements IRunListService {
       base.progressNotes,
       input.progressNotes ?? []
     );
-    return {
+    const merged: IRun = {
       ...base,
       ...input,
       runId: input.runId,
@@ -248,6 +359,43 @@ export class RunListService implements IRunListService {
       groups: input.groups ?? base.groups,
       env: input.env === undefined ? base.env : input.env
     };
+    if (
+      existing !== undefined &&
+      this._runRank(existing.status) > this._runRank(merged.status)
+    ) {
+      return {
+        ...merged,
+        status: existing.status,
+        conclusion: existing.conclusion,
+        finishedAt: existing.finishedAt,
+        currentStep: existing.currentStep,
+        failedStep: existing.failedStep,
+        durationSeconds: existing.durationSeconds
+      };
+    }
+    return merged;
+  }
+
+  /** Queued, then running, then a terminal status. Equal ranks may merge. */
+  private _runRank(status: IRun['status']): number {
+    if (status === 'queued') {
+      return 0;
+    }
+    if (status === 'in_progress') {
+      return 1;
+    }
+    return 2;
+  }
+
+  /** Same order as {@link _runRank}. `skipped` is terminal. */
+  private _jobRank(status: IRunJob['status']): number {
+    if (status === 'queued') {
+      return 0;
+    }
+    if (status === 'in_progress') {
+      return 1;
+    }
+    return 2;
   }
 
   private _mergeJobs(
@@ -267,7 +415,7 @@ export class RunListService implements IRunListService {
         order.push(job.id);
       }
       const prev = byId.get(job.id);
-      byId.set(job.id, prev === undefined ? job : { ...prev, ...job });
+      byId.set(job.id, prev === undefined ? job : this._mergeJob(prev, job));
     }
     for (const job of existing) {
       if (order.includes(job.id) === false) {
@@ -275,6 +423,21 @@ export class RunListService implements IRunListService {
       }
     }
     return order.map(id => byId.get(id) as IRunJob);
+  }
+
+  /**
+   * Keep a terminal job when a late heartbeat still says queued or
+   * running. Stack names from the heartbeat still fill in.
+   */
+  private _mergeJob(prev: IRunJob, incoming: IRunJob): IRunJob {
+    if (this._jobRank(prev.status) > this._jobRank(incoming.status)) {
+      return {
+        ...prev,
+        name: incoming.name,
+        stackNames: incoming.stackNames ?? prev.stackNames
+      };
+    }
+    return { ...prev, ...incoming };
   }
 
   private _mergeNotes(

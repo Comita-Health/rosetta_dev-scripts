@@ -14,8 +14,9 @@ bun run --filter actions-run-list start
 
 Binds **127.0.0.1** only. POST `/runs` requires the token in
 `~/.rosetta/actions-runs/token` (`Authorization: Bearer …` or
-`X-Actions-Run-Token`). If the server is down, emitters skip with one
-line and do not fail the gate.
+`X-Actions-Run-Token`). If the server is down or rejects the POST, emitters retry briefly, then
+skip with one line and do not fail the gate. A finished run stays
+finished when a late heartbeat still says it is running.
 
 The HTML page opens `ws://127.0.0.1:8788/ws` and replaces `<main>`
 when a POST or CloudFormation tick publishes a snapshot. Each run and
@@ -25,6 +26,12 @@ operator’s local 12-hour time with AM/PM. The AWS Function URL entry
 (`lambda.ts`) stays HTTP-only.
 
 Durable store: `~/.rosetta/actions-runs/runs.jsonl` (not `.tmp/`).
+Rewrites are serialized in-process and each one uses a unique temp file,
+so parallel deploy POSTs cannot splice two snapshots into one line. A
+line that is not valid JSON is skipped; it does not blank the page.
+A local CI run whose jobs have all finished is marked completed. One
+that goes quiet between steps is cancelled, so a dead process does not
+keep spinning. A step that is still running is left in progress.
 
 Record a run (best-effort):
 
