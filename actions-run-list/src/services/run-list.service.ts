@@ -32,8 +32,11 @@ export interface IRunListService {
  * A finished run or job stays finished. Parallel steps POST heartbeats
  * out of order, and a late `in_progress` must not cover the terminal
  * status that already landed. CloudFormation polling rewrites a row
- * only when a new event or step appears, so a missed final POST can
- * go stale instead of looking live forever.
+ * only when a new event or step appears.
+ *
+ * A local CI run is closed when every job is already terminal, or when
+ * it has been quiet between steps for `staleAfterMs`. A step that is
+ * still `in_progress` is left alone so a long suite can keep running.
  */
 @injectable()
 export class RunListService implements IRunListService {
@@ -65,8 +68,18 @@ export class RunListService implements IRunListService {
   }
 
   async list(): Promise<IRunView[]> {
-    const all = await this._runs.list();
+    const loaded = await this._runs.list();
     const now = this._clock.now();
+    const all: IRun[] = [];
+    for (const run of loaded) {
+      const settled = this._settleAbandoned(run, now);
+      if (settled !== run) {
+        await this._runs.upsert(settled);
+        all.push(settled);
+      } else {
+        all.push(run);
+      }
+    }
     const views = all.map(r => this._toView(r, all, now));
     views.sort((a, b) => {
       const aRun = a.status === 'in_progress' ? 0 : 1;
@@ -77,6 +90,76 @@ export class RunListService implements IRunListService {
       return Date.parse(b.startedAt) - Date.parse(a.startedAt);
     });
     return views;
+  }
+
+  /**
+   * Close a laptop run whose emitter stopped.
+   * Every job already terminal means the final POST never arrived.
+   * No job running, and silence past `staleAfterMs`, means the process
+   * died between steps. A job still `in_progress` is a live step.
+   */
+  private _settleAbandoned(run: IRun, now: Date): IRun {
+    if (run.status !== 'in_progress' || run.source === 'cloudformation') {
+      return run;
+    }
+    const running = run.jobs.some(job => job.status === 'in_progress');
+    const open = run.jobs.some(
+      job => job.status === 'queued' || job.status === 'in_progress'
+    );
+    const failed = run.jobs.some(job => job.conclusion === 'failure');
+    const updated = Date.parse(run.updatedAt);
+    const stale =
+      Number.isNaN(updated) === false &&
+      now.getTime() - updated > this._config.staleAfterMs;
+    if (run.jobs.length > 0 && open === false) {
+      return this._closeAbandoned(run, failed === true ? 'failure' : 'success');
+    }
+    if (running === false && stale === true) {
+      return this._closeAbandoned(
+        run,
+        failed === true ? 'failure' : 'cancelled'
+      );
+    }
+    return run;
+  }
+
+  private _closeAbandoned(
+    run: IRun,
+    conclusion: 'success' | 'failure' | 'cancelled'
+  ): IRun {
+    const end = run.updatedAt;
+    const jobs = run.jobs.map(job => {
+      if (job.status === 'queued') {
+        return {
+          ...job,
+          status: 'skipped' as const,
+          conclusion: 'skipped' as const
+        };
+      }
+      if (job.status === 'in_progress') {
+        return {
+          ...job,
+          status: 'completed' as const,
+          conclusion:
+            conclusion === 'failure'
+              ? ('failure' as const)
+              : ('cancelled' as const),
+          finishedAt: job.finishedAt ?? end
+        };
+      }
+      return job;
+    });
+    const endedAt = new Date(end);
+    return {
+      ...run,
+      status: 'completed',
+      conclusion,
+      finishedAt: end,
+      jobs,
+      durationSeconds: Number.isNaN(endedAt.getTime())
+        ? run.durationSeconds
+        : elapsedSeconds(run.startedAt, endedAt)
+    };
   }
 
   async refreshDeployProgress(): Promise<void> {

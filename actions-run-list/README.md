@@ -29,6 +29,9 @@ Durable store: `~/.rosetta/actions-runs/runs.jsonl` (not `.tmp/`).
 Rewrites are serialized in-process and each one uses a unique temp file,
 so parallel deploy POSTs cannot splice two snapshots into one line. A
 line that is not valid JSON is skipped; it does not blank the page.
+A local CI run whose jobs have all finished is marked completed. One
+that goes quiet between steps is cancelled, so a dead process does not
+keep spinning. A step that is still running is left in progress.
 
 Record a run (best-effort):
 

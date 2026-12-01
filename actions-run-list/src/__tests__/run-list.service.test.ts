@@ -108,7 +108,78 @@ describe('RunListService', () => {
     expect(listed.map(r => r.runId)).toEqual(['live', 'done']);
   });
 
-  it('marks a run stale after 15 minutes without an update', async () => {
+  it('closes a local CI run whose jobs already finished', async () => {
+    await service.upsert({
+      runId: 'ci',
+      kind: 'local-ci',
+      status: 'in_progress',
+      conclusion: null,
+      currentStep: 'CDK snapshot tests (synth comparison)',
+      startedAt: '2026-11-29T12:00:00.000Z',
+      jobs: [
+        job({
+          id: 'cdk-snapshots',
+          status: 'completed',
+          conclusion: 'success'
+        })
+      ]
+    });
+    const listed = await service.list();
+    expect(listed[0]?.status).toBe('completed');
+    expect(listed[0]?.conclusion).toBe('success');
+    expect(listed[0]?.stale).toBe(false);
+  });
+
+  it('cancels a local CI run that went quiet between steps', async () => {
+    await service.upsert({
+      runId: 'ci',
+      kind: 'local-ci',
+      status: 'in_progress',
+      conclusion: null,
+      currentStep: 'therapy tests',
+      startedAt: '2026-11-29T11:00:00.000Z',
+      jobs: [
+        job({
+          id: 'therapy-tests',
+          status: 'completed',
+          conclusion: 'success'
+        }),
+        job({ id: 'cdk-snapshots', status: 'queued' })
+      ]
+    });
+    now = new Date('2026-11-29T12:22:00.000Z');
+    const listed = await service.list();
+    expect(listed[0]?.status).toBe('completed');
+    expect(listed[0]?.conclusion).toBe('cancelled');
+    expect(listed[0]?.stale).toBe(false);
+    expect(listed[0]?.jobs[1]?.status).toBe('skipped');
+    expect(listed[0]?.currentStep).toBe('therapy tests');
+  });
+
+  it('leaves a long in-progress step running after 15 minutes', async () => {
+    await service.upsert({
+      runId: 'ci',
+      kind: 'local-ci',
+      status: 'in_progress',
+      conclusion: null,
+      currentStep: 'therapy tests',
+      startedAt: '2026-11-29T11:00:00.000Z',
+      jobs: [
+        job({
+          id: 'therapy-tests',
+          status: 'in_progress',
+          startedAt: '2026-11-29T12:00:00.000Z'
+        })
+      ]
+    });
+    now = new Date('2026-11-29T12:22:00.000Z');
+    const listed = await service.list();
+    expect(listed[0]?.status).toBe('in_progress');
+    expect(listed[0]?.stale).toBe(true);
+    expect(listed[0]?.jobs[0]?.status).toBe('in_progress');
+  });
+
+  it('cancels a quiet run that never started a job', async () => {
     await service.upsert({
       runId: 'live',
       status: 'in_progress',
@@ -117,7 +188,9 @@ describe('RunListService', () => {
     });
     now = new Date('2026-11-29T12:22:00.000Z');
     const listed = await service.list();
-    expect(listed[0]?.stale).toBe(true);
+    expect(listed[0]?.status).toBe('completed');
+    expect(listed[0]?.conclusion).toBe('cancelled');
+    expect(listed[0]?.stale).toBe(false);
   });
 
   it('does not compute ETA with zero history', async () => {
