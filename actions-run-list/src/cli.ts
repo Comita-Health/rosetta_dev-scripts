@@ -1,46 +1,27 @@
 import 'reflect-metadata';
 import { readFileSync } from 'node:fs';
-import { loadConfig } from './composition.js';
-
-const usage = (): never => {
-  console.error(
-    'usage: bun run --filter actions-run-list record -- <json-file-or-->'
-  );
-  process.exit(2);
-};
+import { createApp, loadConfig } from './composition.js';
+import { parseRun } from './utils/parse-run.js';
 
 const main = async (): Promise<void> => {
   const arg = process.argv[2];
   if (arg === undefined) {
-    usage();
+    throw new Error('usage: record <json-file-or-->');
   }
-  const raw = arg === '-' ? readFileSync(0, 'utf8') : readFileSync(arg, 'utf8');
-  const config = loadConfig();
-  const url = `http://${config.bindHost}:${config.port}/runs`;
+  const payload = parseRun(readFileSync(arg === '-' ? 0 : arg, 'utf8'));
+  // The local writer uses filesystem permissions and never reads or creates a token.
+  const app = createApp(
+    loadConfig({ ...process.env, ACTIONS_RUN_LIST_TOKEN: '' })
+  );
   try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${config.token}`
-      },
-      body: raw
-    });
-    const text = await res.text();
-    if (res.ok === false) {
-      console.error(`record-run: HTTP ${res.status} ${text}`);
-      process.exit(1);
-    }
-    process.stdout.write(text);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error(`record-run: skip (${message})`);
-    process.exit(0);
+    const run = await app.service.record(payload);
+    process.stdout.write(JSON.stringify({ ok: true, run }));
+  } finally {
+    app.close();
   }
 };
 
 main().catch(err => {
-  const message = err instanceof Error ? err.message : String(err);
-  console.error(message);
-  process.exit(1);
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exitCode = 1;
 });

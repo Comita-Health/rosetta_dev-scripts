@@ -17,6 +17,8 @@ describe('RunHandler', () => {
       jobs: []
     };
     service = {
+      record: jest.fn(),
+      refreshExternal: jest.fn(),
       upsert: jest.fn().mockResolvedValue(view),
       list: jest.fn().mockResolvedValue([view]),
       refreshDeployProgress: jest.fn().mockResolvedValue(undefined)

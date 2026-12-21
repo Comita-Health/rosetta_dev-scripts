@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { Container } from 'inversify';
 import { RunListService } from '../services/run-list.service.js';
-import type { IRunRepository } from '../repositories/file-run.repository.js';
+import type { IRunRepository } from '../repositories/sqlite-run.repository.js';
 import type { ICloudFormationRepository } from '../repositories/cloudformation.repository.js';
 import type { ILiveUpdateRepository } from '../repositories/live-update.repository.js';
 import { ACTIONS_RUN_LIST_TOKENS } from '../tokens.js';
@@ -20,6 +20,8 @@ describe('RunListService', () => {
     store = new Map();
     now = new Date('2026-11-29T12:06:00.000Z');
     repo = {
+      externalChange: jest.fn(),
+      close: jest.fn(),
       list: jest.fn(async () => [...store.values()]),
       get: jest.fn(async id => store.get(id)),
       upsert: jest.fn(async r => {
@@ -509,5 +511,34 @@ describe('RunListService', () => {
     expect(live.publish).toHaveBeenCalled();
     const html = live.publish.mock.calls.at(-1)?.[0] as string;
     expect(html).toContain('cdk deploy');
+  });
+
+  it('records offline without scanning history and publishes external changes once', async () => {
+    await service.record({ runId: 'offline' });
+    expect(repo.list).not.toHaveBeenCalled();
+    expect(live.publish).not.toHaveBeenCalled();
+    repo.externalChange.mockReturnValueOnce(true).mockReturnValue(false);
+    await service.refreshExternal();
+    await service.refreshExternal();
+    expect(live.publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks a stale run after acquiring the writer lock', async () => {
+    const stale = run({
+      runId: 'r1',
+      status: 'in_progress',
+      conclusion: null,
+      updatedAt: '2026-11-29T10:00:00.000Z'
+    });
+    repo.list.mockResolvedValueOnce([stale]);
+    const active = {
+      ...stale,
+      jobs: [job({ id: 'latest', status: 'in_progress' })],
+      updatedAt: now.toISOString()
+    };
+    store.set('r1', active);
+    const result = await service.list();
+    expect(result[0]?.status).toBe('in_progress');
+    expect(store.get('r1')).toEqual(active);
   });
 });

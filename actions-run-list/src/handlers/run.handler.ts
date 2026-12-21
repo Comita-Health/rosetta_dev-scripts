@@ -7,6 +7,7 @@ import type {
   IRunListConfig,
   IRunUpsert
 } from '../types.js';
+import { parseRun } from '../utils/parse-run.js';
 import { extractPresentedToken } from '../utils/extract-token.js';
 import { renderRunListHtml } from '../utils/render-html.js';
 
@@ -56,12 +57,12 @@ export class RunHandler implements IRunHandler {
       }
       let payload: IRunUpsert;
       try {
-        payload = JSON.parse(input.rawBody.toString('utf8')) as IRunUpsert;
-      } catch {
-        return json(400, { ok: false, error: 'invalid json' });
-      }
-      if (payload.runId === undefined || payload.runId.length === 0) {
-        return json(400, { ok: false, error: 'runId required' });
+        payload = parseRun(input.rawBody.toString('utf8'));
+      } catch (err) {
+        return json(400, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'invalid json'
+        });
       }
       const run = await this._service.upsert(payload);
       return json(200, { ok: true, run });
