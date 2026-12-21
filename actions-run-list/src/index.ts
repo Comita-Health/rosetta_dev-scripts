@@ -4,6 +4,7 @@ import {
   type IncomingMessage,
   type ServerResponse
 } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createApp, loadConfig } from './composition.js';
 import type { ILiveClient } from './repositories/live-update.repository.js';
@@ -84,9 +85,16 @@ wss.on('connection', (ws: WebSocket) => {
 
 server.listen(config.port, config.bindHost, () => {
   console.log(
-    `actions-run-list listening on http://${config.bindHost}:${config.port}`
+    `actions-run-list listening on http://${config.bindHost}:${(server.address() as AddressInfo).port}`
   );
 });
+
+// SQLite data_version changes when another process commits to this store.
+setInterval(() => {
+  app.service
+    .refreshExternal()
+    .catch(err => console.error('run refresh failed', err));
+}, 1000);
 
 const tickMs = 15_000;
 setInterval(() => {

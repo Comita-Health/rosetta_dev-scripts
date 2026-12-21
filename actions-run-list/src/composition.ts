@@ -9,9 +9,9 @@ import {
   type ICloudFormationRepository
 } from './repositories/cloudformation.repository.js';
 import {
-  FileRunRepository,
+  SqliteRunRepository,
   type IRunRepository
-} from './repositories/file-run.repository.js';
+} from './repositories/sqlite-run.repository.js';
 import {
   LiveUpdateRepository,
   type ILiveUpdateRepository
@@ -37,7 +37,7 @@ class SystemClock implements IClock {
 const defaultDir = (): string => join(homedir(), '.rosetta', 'actions-runs');
 
 const readOrCreateToken = (dir: string): string => {
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, 'token');
   if (existsSync(path) === true) {
     const existing = readFileSync(path, 'utf8').trim();
@@ -60,7 +60,7 @@ export const loadConfig = (
     bindHost: env.ACTIONS_RUN_LIST_BIND ?? '127.0.0.1',
     port: Number.isFinite(port) === true ? port : 8788,
     token: env.ACTIONS_RUN_LIST_TOKEN ?? readOrCreateToken(dir),
-    storePath: join(dir, 'runs.jsonl'),
+    storePath: join(dir, 'runs.sqlite'),
     staleAfterMs: 15 * 60 * 1000,
     etaMinSamples: 3,
     etaSampleSize: 20,
@@ -70,6 +70,7 @@ export const loadConfig = (
 };
 
 export type RunListApp = {
+  close(): void;
   handler: IRunHandler;
   service: IRunListService;
   liveUpdates: ILiveUpdateRepository;
@@ -95,7 +96,7 @@ export const createApp = (
     .to(CloudFormationRepository);
   container
     .bind<IRunRepository>(ACTIONS_RUN_LIST_TOKENS.RunRepository)
-    .to(FileRunRepository)
+    .to(SqliteRunRepository)
     .inSingletonScope();
   container
     .bind<ILiveUpdateRepository>(ACTIONS_RUN_LIST_TOKENS.LiveUpdateRepository)
@@ -108,6 +109,10 @@ export const createApp = (
     .bind<IRunHandler>(ACTIONS_RUN_LIST_TOKENS.RunHandler)
     .to(RunHandler);
   return {
+    close: () =>
+      container
+        .get<IRunRepository>(ACTIONS_RUN_LIST_TOKENS.RunRepository)
+        .close(),
     handler: container.get<IRunHandler>(ACTIONS_RUN_LIST_TOKENS.RunHandler),
     service: container.get<IRunListService>(
       ACTIONS_RUN_LIST_TOKENS.RunListService

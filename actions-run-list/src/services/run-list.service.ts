@@ -1,5 +1,5 @@
 import { inject, injectable } from 'inversify';
-import type { IRunRepository } from '../repositories/file-run.repository.js';
+import type { IRunRepository } from '../repositories/sqlite-run.repository.js';
 import type { ICloudFormationRepository } from '../repositories/cloudformation.repository.js';
 import type { ILiveUpdateRepository } from '../repositories/live-update.repository.js';
 import { ACTIONS_RUN_LIST_TOKENS } from '../tokens.js';
@@ -18,6 +18,8 @@ import { eventKey } from '../utils/parse-stack-events.js';
 import { renderRunListHtml } from '../utils/render-html.js';
 
 export interface IRunListService {
+  record(input: IRunUpsert): Promise<IRun>;
+  refreshExternal(): Promise<void>;
   upsert(input: IRunUpsert): Promise<IRunView>;
   list(): Promise<IRunView[]>;
   refreshDeployProgress(): Promise<void>;
@@ -53,14 +55,25 @@ export class RunListService implements IRunListService {
     private readonly _live: ILiveUpdateRepository
   ) {}
 
-  async upsert(input: IRunUpsert): Promise<IRunView> {
+  async record(input: IRunUpsert): Promise<IRun> {
     const now = this._clock.now();
     const nowIso = now.toISOString();
-    const saved = await this._runs.update(input.runId, existing => {
+    return this._runs.update(input.runId, existing => {
       const merged = this._merge(existing, input, nowIso);
       const skipped = this._skipRemainingOnFailure(merged);
       return this._withDurations(skipped, now);
     });
+  }
+
+  async refreshExternal(): Promise<void> {
+    if (this._runs.externalChange()) {
+      await this._broadcast();
+    }
+  }
+
+  async upsert(input: IRunUpsert): Promise<IRunView> {
+    const saved = await this.record(input);
+    const now = this._clock.now();
     const all = await this._runs.list();
     const view = this._toView(saved, all, now);
     await this._broadcast();
@@ -74,8 +87,12 @@ export class RunListService implements IRunListService {
     for (const run of loaded) {
       const settled = this._settleAbandoned(run, now);
       if (settled !== run) {
-        await this._runs.upsert(settled);
-        all.push(settled);
+        // A recorder may have advanced the run since the list was read.
+        all.push(
+          await this._runs.update(run.runId, current =>
+            this._settleAbandoned(current ?? run, now)
+          )
+        );
       } else {
         all.push(run);
       }
